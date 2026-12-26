@@ -1,0 +1,665 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Shooting with Ker</title>
+<style>
+  html, body {
+    margin: 0;
+    height: 100%;
+    overflow: hidden;
+    background: #283063;
+  }
+  canvas {
+    display: block;
+    cursor: none; /* hide the normal arrow; we draw a crosshair */
+  }
+  /* "Best played on a computer" message, hidden on computers */
+  #phone {
+    display: none;
+    position: fixed;
+    inset: 0;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    text-align: center;
+    padding: 24px;
+    color: #ffffff;
+    font-family: "Segoe UI", Arial, sans-serif;
+    background: linear-gradient(#283063, #4a3570);
+  }
+  #phone .icon { font-size: 56px; }
+  #phone h1 { color: #FFD54F; margin: 12px 0 8px; font-size: 28px; }
+  #phone p { margin: 6px 0; font-size: 18px; line-height: 1.4; }
+  #phone .credits { margin-top: 28px; font-size: 13px; opacity: 0.7; }
+  /* Phone-sized or touch-only screens: hide the game, show the message */
+  @media (max-width: 700px), (hover: none) and (pointer: coarse) {
+    canvas { display: none; }
+    #phone { display: flex; }
+  }
+</style>
+</head>
+<body>
+<canvas id="game"></canvas>
+<div id="phone">
+  <div class="icon">🖱️</div>
+  <h1>Shooting with Ker</h1>
+  <p>Best played on a computer!</p>
+  <p>Open this game on a desktop or laptop to play with a mouse.</p>
+  <p class="credits">Made by Kerwin Jose, with help from AI</p>
+</div>
+
+<script>
+// ===== Setup =====
+const canvas = document.getElementById('game');
+const ctx = canvas.getContext('2d');
+let W = 0, H = 0;
+
+function resize() {
+  const dpr = window.devicePixelRatio || 1;
+  W = window.innerWidth;
+  H = window.innerHeight;
+  canvas.width = Math.floor(W * dpr);
+  canvas.height = Math.floor(H * dpr);
+  canvas.style.width = W + 'px';
+  canvas.style.height = H + 'px';
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0); // sharp drawing on high-res screens
+}
+window.addEventListener('resize', resize);
+resize();
+
+// ===== Settings (easy to tweak) =====
+const SIZES = [
+  { name: 'small',  r: 22, points: 3, color: '#FFD54F' },
+  { name: 'medium', r: 36, points: 2, color: '#80DEEA' },
+  { name: 'big',    r: 52, points: 1, color: '#FFFFFF' }
+];
+const COLORS = ['#FFD54F', '#FF8A65', '#81C784', '#64B5F6', '#BA68C8', '#F06292', '#4DD0E1'];
+const MOODS = ['happy', 'surprised', 'angry', 'sad', 'cool', 'wink'];
+const ROUND_TIME = 60000;  // 60 seconds
+
+// Difficulty: values at the START of the round -> at the END of the round
+const SPAWN_START = 750,  SPAWN_END = 280;   // ms between new faces
+const MAX_START = 3,      MAX_END = 8;       // most faces on screen at once
+const LIFE_MIN_START = 1000, LIFE_MIN_END = 550;  // shortest stay (ms)
+const LIFE_MAX_START = 2000, LIFE_MAX_END = 1000; // longest stay (ms)
+
+const POP_IN = 150;        // ms for the "pop up" animation
+const FADE_OUT = 200;      // ms for the "vanish" animation
+const AWNING = 36;         // height of the striped top awning
+const HUD_H = 48;          // space under the awning for score/timer
+const FOOTER_H = 30;       // space at the bottom for controls + credits
+const CONTROLS_TEXT = 'Aim with mouse · Click to shoot';
+const CREDITS_TEXT = 'Made by Kerwin Jose, with help from AI';
+// Same rule as the CSS: phone-sized or touch-only screens don't run the game
+const PHONE_QUERY = window.matchMedia('(max-width: 700px), (hover: none) and (pointer: coarse)');
+
+// ===== Game state =====
+let state = 'start';       // 'start' | 'playing' | 'over'
+let faces = [];
+let particles = [];
+let rings = [];
+let floaters = [];         // floating "+3" texts
+let spawnTimer = 0;
+let shotFlash = 0;
+let score = 0, hits = 0, misses = 0;
+let timeLeft = ROUND_TIME;
+let bestScore = 0;         // kept only while this tab is open
+let newBest = false;
+const mouse = { x: 0, y: 0, inside: false };
+
+// Fixed background stars (positions are 0..1 so they fit any window size)
+const stars = [];
+for (let i = 0; i < 60; i++) {
+  stars.push({ x: Math.random(), y: Math.random(), r: Math.random() * 1.8 + 0.5, a: Math.random() * 0.5 + 0.2 });
+}
+
+// ===== Helpers =====
+function rand(a, b) { return a + Math.random() * (b - a); }
+function pick(arr) { return arr[Math.floor(Math.random() * arr.length)]; }
+function lerp(a, b, t) { return a + (b - a) * t; }
+function easeOutBack(x) {
+  const c1 = 1.70158, c3 = c1 + 1;
+  return 1 + c3 * Math.pow(x - 1, 3) + c1 * Math.pow(x - 1, 2);
+}
+// 0 at the start of the round, 1 at the end
+function progress() { return Math.min(1, Math.max(0, 1 - timeLeft / ROUND_TIME)); }
+
+// ===== Start / reset =====
+function startRound() {
+  faces = [];
+  particles = [];
+  rings = [];
+  floaters = [];
+  spawnTimer = 0;
+  score = 0;
+  hits = 0;
+  misses = 0;
+  timeLeft = ROUND_TIME;
+  newBest = false;
+  state = 'playing';
+}
+
+function endRound() {
+  state = 'over';
+  // Faces still on screen burst away
+  for (const f of faces) burst(f, true);
+  faces = [];
+  if (score > bestScore) {
+    bestScore = score;
+    newBest = score > 0;
+  }
+  playEnd();
+}
+
+// ===== Spawning faces =====
+function spawnFace() {
+  const size = pick(SIZES);
+  const r = size.r;
+  const margin = 10;
+  const p = progress();
+  const life = rand(lerp(LIFE_MIN_START, LIFE_MIN_END, p), lerp(LIFE_MAX_START, LIFE_MAX_END, p));
+  // Try a few random spots that don't overlap other faces
+  for (let tries = 0; tries < 15; tries++) {
+    const x = rand(r + margin, W - r - margin);
+    const y = rand(AWNING + HUD_H + r + margin, H - FOOTER_H - r - margin);
+    const overlaps = faces.some(f => Math.hypot(f.x - x, f.y - y) < f.r + r + 8);
+    if (!overlaps) {
+      faces.push({
+        x, y, r,
+        size: size,
+        color: pick(COLORS),
+        mood: pick(MOODS),
+        age: 0,
+        life: life
+      });
+      return;
+    }
+  }
+}
+
+// ===== Sound (Web Audio API) =====
+let audioCtx = null;
+function getAudio() {
+  if (!audioCtx) {
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) return null;
+    audioCtx = new AC();
+  }
+  if (audioCtx.state === 'suspended') audioCtx.resume();
+  return audioCtx;
+}
+
+function tone(type, f1, f2, dur, vol, delay) {
+  const ac = getAudio();
+  if (!ac) return;
+  const t = ac.currentTime + (delay || 0);
+  const osc = ac.createOscillator();
+  const gain = ac.createGain();
+  osc.type = type;
+  osc.frequency.setValueAtTime(f1, t);
+  osc.frequency.exponentialRampToValueAtTime(f2, t + dur * 0.5);
+  gain.gain.setValueAtTime(0.0001, t);
+  gain.gain.exponentialRampToValueAtTime(vol, t + 0.01);
+  gain.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+  osc.connect(gain).connect(ac.destination);
+  osc.start(t);
+  osc.stop(t + dur + 0.02);
+}
+
+// Shoot sound: a short burst of filtered noise, played on every shot
+let noiseBuffer = null;
+function playShoot() {
+  const ac = getAudio();
+  if (!ac) return;
+  if (!noiseBuffer) {
+    const len = Math.floor(ac.sampleRate * 0.15);
+    noiseBuffer = ac.createBuffer(1, len, ac.sampleRate);
+    const data = noiseBuffer.getChannelData(0);
+    for (let i = 0; i < len; i++) data[i] = Math.random() * 2 - 1;
+  }
+  const t = ac.currentTime;
+  const src = ac.createBufferSource();
+  src.buffer = noiseBuffer;
+  const filter = ac.createBiquadFilter();
+  filter.type = 'bandpass';
+  filter.frequency.setValueAtTime(2500, t);
+  filter.frequency.exponentialRampToValueAtTime(600, t + 0.08);
+  filter.Q.value = 0.8;
+  const gain = ac.createGain();
+  gain.gain.setValueAtTime(0.4, t);
+  gain.gain.exponentialRampToValueAtTime(0.0001, t + 0.1);
+  src.connect(filter).connect(gain).connect(ac.destination);
+  src.start(t);
+  src.stop(t + 0.12);
+}
+
+function playPop(r) {
+  const base = 900 - r * 6; // smaller faces pop higher
+  tone('triangle', base, base * 2.2, 0.15, 0.35);
+}
+function playMiss() {
+  tone('sine', 1400, 1200, 0.05, 0.08); // soft tick
+}
+function playStart() {
+  tone('square', 520, 520, 0.1, 0.08);
+  tone('square', 780, 780, 0.15, 0.08, 0.12);
+}
+function playEnd() {
+  tone('triangle', 660, 660, 0.18, 0.25);
+  tone('triangle', 520, 520, 0.18, 0.25, 0.2);
+  tone('triangle', 390, 390, 0.4, 0.25, 0.4);
+}
+
+// ===== Effects =====
+function burst(f, quiet) {
+  const count = quiet ? 8 : 16;
+  for (let i = 0; i < count; i++) {
+    const a = Math.random() * Math.PI * 2;
+    const s = rand(120, 340);
+    particles.push({
+      x: f.x, y: f.y,
+      vx: Math.cos(a) * s, vy: Math.sin(a) * s,
+      age: 0, life: rand(400, 700),
+      size: rand(3, 7) * (f.r / 36),
+      color: Math.random() < 0.75 ? f.color : '#ffffff'
+    });
+  }
+  if (!quiet) rings.push({ x: f.x, y: f.y, r: f.r, age: 0, life: 300, color: f.color });
+}
+
+function addFloater(x, y, text, color, big) {
+  floaters.push({ x, y, text, color, big, age: 0, life: 700 });
+}
+
+// ===== "Play again" button (position depends on window size) =====
+function buttonRect() {
+  const bw = 200, bh = 54;
+  return { x: W / 2 - bw / 2, y: H / 2 + 105, w: bw, h: bh };
+}
+function inRect(px, py, r) {
+  return px >= r.x && px <= r.x + r.w && py >= r.y && py <= r.y + r.h;
+}
+
+// ===== Mouse input =====
+canvas.addEventListener('mousemove', e => {
+  mouse.x = e.clientX;
+  mouse.y = e.clientY;
+  mouse.inside = true;
+});
+canvas.addEventListener('mouseleave', () => { mouse.inside = false; });
+canvas.addEventListener('contextmenu', e => e.preventDefault());
+
+canvas.addEventListener('mousedown', e => {
+  if (e.button !== 0) return; // left click only
+  mouse.x = e.clientX;
+  mouse.y = e.clientY;
+  mouse.inside = true;
+  getAudio(); // unlock sound on first click
+
+  if (state === 'start') {
+    startRound();
+    playStart();
+    return;
+  }
+
+  if (state === 'over') {
+    if (inRect(mouse.x, mouse.y, buttonRect())) {
+      startRound();
+      playStart();
+    }
+    return;
+  }
+
+  // state === 'playing'
+  shotFlash = 120; // little crosshair "kick"
+  playShoot();     // every shot makes a sound, hit or miss
+  for (let i = faces.length - 1; i >= 0; i--) {
+    const f = faces[i];
+    if (Math.hypot(mouse.x - f.x, mouse.y - f.y) <= f.r) {
+      faces.splice(i, 1);
+      burst(f);
+      playPop(f.r);
+      score += f.size.points;
+      hits++;
+      addFloater(f.x, f.y - f.r * 0.3, '+' + f.size.points, f.size.color, true);
+      return;
+    }
+  }
+  // Missed
+  misses++;
+  playMiss();
+  addFloater(mouse.x, mouse.y - 22, 'miss', 'rgba(255,255,255,0.55)', false);
+});
+
+// ===== Update =====
+function update(dt) {
+  if (state === 'playing') {
+    timeLeft -= dt;
+    if (timeLeft <= 0) {
+      timeLeft = 0;
+      endRound();
+    } else {
+      const p = progress();
+      const spawnEvery = lerp(SPAWN_START, SPAWN_END, p);
+      const maxFaces = Math.round(lerp(MAX_START, MAX_END, p));
+      spawnTimer += dt;
+      while (spawnTimer >= spawnEvery) {
+        spawnTimer -= spawnEvery;
+        if (faces.length < maxFaces) spawnFace();
+      }
+      for (const f of faces) f.age += dt;
+      faces = faces.filter(f => f.age < f.life);
+    }
+  }
+
+  const s = dt / 1000;
+  for (const p of particles) {
+    p.age += dt;
+    p.vy += 600 * s; // gravity
+    p.x += p.vx * s;
+    p.y += p.vy * s;
+  }
+  particles = particles.filter(p => p.age < p.life);
+
+  for (const g of rings) g.age += dt;
+  rings = rings.filter(g => g.age < g.life);
+
+  for (const fl of floaters) fl.age += dt;
+  floaters = floaters.filter(fl => fl.age < fl.life);
+
+  if (shotFlash > 0) shotFlash -= dt;
+}
+
+// ===== Drawing helpers =====
+function dot(x, y, r) {
+  ctx.beginPath();
+  ctx.arc(x, y, r, 0, Math.PI * 2);
+  ctx.fill();
+}
+function line(x1, y1, x2, y2) {
+  ctx.beginPath();
+  ctx.moveTo(x1, y1);
+  ctx.lineTo(x2, y2);
+  ctx.stroke();
+}
+function roundRect(x, y, w, h, r) {
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.lineTo(x + w - r, y);
+  ctx.quadraticCurveTo(x + w, y, x + w, y + r);
+  ctx.lineTo(x + w, y + h - r);
+  ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+  ctx.lineTo(x + r, y + h);
+  ctx.quadraticCurveTo(x, y + h, x, y + h - r);
+  ctx.lineTo(x, y + r);
+  ctx.quadraticCurveTo(x, y, x + r, y);
+  ctx.closePath();
+}
+function text(str, x, y, size, color, align, weight) {
+  ctx.font = (weight || 'bold') + ' ' + size + 'px "Segoe UI", Arial, sans-serif';
+  ctx.textAlign = align || 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillStyle = 'rgba(0,0,0,0.4)';
+  ctx.fillText(str, x + 2, y + 2);
+  ctx.fillStyle = color;
+  ctx.fillText(str, x, y);
+}
+
+// ===== Drawing =====
+function drawBackground() {
+  const g = ctx.createLinearGradient(0, 0, 0, H);
+  g.addColorStop(0, '#283063');
+  g.addColorStop(1, '#4a3570');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, W, H);
+
+  ctx.fillStyle = '#ffffff';
+  for (const st of stars) {
+    ctx.globalAlpha = st.a;
+    ctx.beginPath();
+    ctx.arc(st.x * W, st.y * H, st.r, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.globalAlpha = 1;
+
+  // Carnival awning at the top
+  const stripe = 40;
+  for (let x = 0, i = 0; x < W; x += stripe, i++) {
+    ctx.fillStyle = i % 2 ? '#ffffff' : '#e53950';
+    ctx.fillRect(x, 0, stripe, AWNING);
+    ctx.beginPath();
+    ctx.arc(x + stripe / 2, AWNING, stripe / 2, 0, Math.PI);
+    ctx.fill();
+  }
+}
+
+function drawFace(f, scale, alpha) {
+  const r = f.r * scale;
+  if (r <= 0) return;
+  ctx.save();
+  ctx.globalAlpha = Math.max(0, alpha);
+  ctx.translate(f.x, f.y);
+
+  // Shadow
+  ctx.fillStyle = 'rgba(0,0,0,0.25)';
+  ctx.beginPath();
+  ctx.ellipse(0, r * 0.95, r * 0.8, r * 0.2, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Head
+  ctx.fillStyle = f.color;
+  ctx.beginPath();
+  ctx.arc(0, 0, r, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.lineWidth = Math.max(2, r * 0.08);
+  ctx.strokeStyle = 'rgba(0,0,0,0.35)';
+  ctx.stroke();
+
+  // Shine
+  ctx.fillStyle = 'rgba(255,255,255,0.35)';
+  ctx.beginPath();
+  ctx.ellipse(-r * 0.35, -r * 0.45, r * 0.25, r * 0.15, -0.5, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Face features
+  ctx.fillStyle = '#2b2b2b';
+  ctx.strokeStyle = '#2b2b2b';
+  ctx.lineCap = 'round';
+  ctx.lineWidth = Math.max(2, r * 0.09);
+  const ex = r * 0.35, ey = -r * 0.15, er = r * 0.11;
+
+  switch (f.mood) {
+    case 'happy':
+      dot(-ex, ey, er); dot(ex, ey, er);
+      ctx.beginPath(); ctx.arc(0, r * 0.1, r * 0.45, 0.15 * Math.PI, 0.85 * Math.PI); ctx.stroke();
+      break;
+    case 'surprised':
+      dot(-ex, ey, er * 1.3); dot(ex, ey, er * 1.3);
+      dot(0, r * 0.42, r * 0.15);
+      break;
+    case 'angry':
+      dot(-ex, ey, er); dot(ex, ey, er);
+      line(-ex - er * 1.8, ey - r * 0.3, -ex + er * 1.5, ey - r * 0.16);
+      line(ex + er * 1.8, ey - r * 0.3, ex - er * 1.5, ey - r * 0.16);
+      ctx.beginPath(); ctx.arc(0, r * 0.7, r * 0.33, 1.2 * Math.PI, 1.8 * Math.PI); ctx.stroke();
+      break;
+    case 'sad':
+      dot(-ex, ey, er); dot(ex, ey, er);
+      line(-ex - er * 1.8, ey - r * 0.16, -ex + er * 1.5, ey - r * 0.3);
+      line(ex + er * 1.8, ey - r * 0.16, ex - er * 1.5, ey - r * 0.3);
+      ctx.beginPath(); ctx.arc(0, r * 0.7, r * 0.33, 1.2 * Math.PI, 1.8 * Math.PI); ctx.stroke();
+      break;
+    case 'cool':
+      ctx.beginPath();
+      ctx.ellipse(-ex, ey, er * 2.2, er * 1.5, 0, 0, Math.PI * 2);
+      ctx.ellipse(ex, ey, er * 2.2, er * 1.5, 0, 0, Math.PI * 2);
+      ctx.fill();
+      line(-ex + er * 2, ey, ex - er * 2, ey);
+      line(-r * 0.2, r * 0.42, r * 0.3, r * 0.32); // smirk
+      break;
+    case 'wink':
+      dot(-ex, ey, er);
+      ctx.beginPath(); ctx.arc(ex, ey + er * 0.6, er * 1.2, 1.15 * Math.PI, 1.85 * Math.PI); ctx.stroke();
+      ctx.beginPath(); ctx.arc(0, r * 0.1, r * 0.45, 0.15 * Math.PI, 0.85 * Math.PI); ctx.stroke();
+      break;
+  }
+  ctx.restore();
+}
+
+function drawFaces() {
+  for (const f of faces) {
+    let scale = 1, alpha = 1;
+    if (f.age < POP_IN) {
+      scale = easeOutBack(f.age / POP_IN);
+    } else if (f.age > f.life - FADE_OUT) {
+      const t = (f.life - f.age) / FADE_OUT;
+      scale = 0.6 + 0.4 * t;
+      alpha = t;
+    }
+    drawFace(f, scale, alpha);
+  }
+}
+
+function drawEffects() {
+  for (const g of rings) {
+    const t = g.age / g.life;
+    ctx.globalAlpha = 1 - t;
+    ctx.strokeStyle = g.color;
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.arc(g.x, g.y, g.r + t * g.r * 0.8, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+  for (const p of particles) {
+    ctx.globalAlpha = 1 - p.age / p.life;
+    ctx.fillStyle = p.color;
+    dot(p.x, p.y, p.size);
+  }
+  for (const fl of floaters) {
+    const t = fl.age / fl.life;
+    ctx.globalAlpha = 1 - t;
+    text(fl.text, fl.x, fl.y - t * 40, fl.big ? 28 : 14, fl.color);
+  }
+  ctx.globalAlpha = 1;
+}
+
+function drawHUD() {
+  const y = AWNING + 30;
+  // Score (left)
+  text('Score: ' + score, 20, y, 22, '#ffffff', 'left');
+  // Timer (center), red in the last 10 seconds
+  const secs = Math.ceil(timeLeft / 1000);
+  const timerColor = secs <= 10 ? '#ff5c6c' : '#ffffff';
+  text('⏱ ' + secs, W / 2, y, 26, timerColor);
+  // Best (right)
+  text('Best: ' + bestScore, W - 20, y, 22, '#FFD54F', 'right');
+}
+
+function drawFooter() {
+  const y = H - 15;
+  ctx.globalAlpha = 0.75;
+  text(CONTROLS_TEXT, 16, y, 14, '#ffffff', 'left', 'normal');
+  text(CREDITS_TEXT, W - 16, y, 14, '#ffffff', 'right', 'normal');
+  ctx.globalAlpha = 1;
+}
+
+function drawPanel(h) {
+  const pw = Math.min(420, W - 40);
+  const px = W / 2 - pw / 2, py = H / 2 - h / 2;
+  ctx.fillStyle = 'rgba(20, 22, 50, 0.85)';
+  roundRect(px, py, pw, h, 18);
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(255,255,255,0.25)';
+  ctx.lineWidth = 2;
+  ctx.stroke();
+}
+
+function drawStartScreen() {
+  drawPanel(240);
+  text('Shooting with Ker', W / 2, H / 2 - 70, 36, '#FFD54F');
+  text('Hit the faces before they vanish!', W / 2, H / 2 - 20, 17, '#ffffff', 'center', 'normal');
+  text('Small = 3   Medium = 2   Big = 1', W / 2, H / 2 + 10, 17, '#80DEEA', 'center', 'normal');
+  // Gentle blink
+  const blink = 0.6 + 0.4 * Math.sin(performance.now() / 300);
+  ctx.globalAlpha = blink;
+  text('Click to start', W / 2, H / 2 + 70, 26, '#ffffff');
+  ctx.globalAlpha = 1;
+}
+
+function drawResultScreen() {
+  drawPanel(380);
+  const shots = hits + misses;
+  const accuracy = shots > 0 ? Math.round((hits / shots) * 100) : 0;
+  const top = H / 2 - 190;
+  text("Time's up!", W / 2, top + 45, 36, '#FFD54F');
+  text('Score: ' + score, W / 2, top + 100, 30, '#ffffff');
+  if (newBest) text('★ New best! ★', W / 2, top + 135, 18, '#FFD54F');
+  text('Hits: ' + hits + '    Misses: ' + misses, W / 2, top + 170, 18, '#ffffff', 'center', 'normal');
+  text('Accuracy: ' + accuracy + '%', W / 2, top + 200, 18, '#ffffff', 'center', 'normal');
+  text('Best this session: ' + bestScore, W / 2, top + 230, 18, '#80DEEA', 'center', 'normal');
+
+  // Play again button
+  const b = buttonRect();
+  const hover = inRect(mouse.x, mouse.y, b);
+  ctx.fillStyle = hover ? '#ff6b7d' : '#e53950';
+  roundRect(b.x, b.y, b.w, b.h, 12);
+  ctx.fill();
+  text('Play again', W / 2, b.y + b.h / 2, 22, '#ffffff');
+}
+
+function drawCrosshair() {
+  if (!mouse.inside) return;
+  const x = mouse.x, y = mouse.y;
+  const R = shotFlash > 0 ? 20 : 16;
+
+  function cross() {
+    ctx.beginPath();
+    ctx.arc(x, y, R, 0, Math.PI * 2);
+    ctx.moveTo(x - R - 6, y); ctx.lineTo(x - 4, y);
+    ctx.moveTo(x + 4, y);     ctx.lineTo(x + R + 6, y);
+    ctx.moveTo(x, y - R - 6); ctx.lineTo(x, y - 4);
+    ctx.moveTo(x, y + 4);     ctx.lineTo(x, y + R + 6);
+    ctx.stroke();
+  }
+  ctx.save();
+  ctx.lineWidth = 4;
+  ctx.strokeStyle = 'rgba(0,0,0,0.5)';
+  cross();
+  ctx.lineWidth = 2;
+  ctx.strokeStyle = shotFlash > 0 ? '#ffeb3b' : '#ffffff';
+  cross();
+  ctx.fillStyle = '#e53950';
+  dot(x, y, 2.5);
+  ctx.restore();
+}
+
+function draw() {
+  drawBackground();
+  drawFaces();
+  drawEffects();
+  drawFooter();
+  if (state !== 'start') drawHUD();
+  if (state === 'start') drawStartScreen();
+  if (state === 'over') drawResultScreen();
+  drawCrosshair();
+}
+
+// ===== Main loop =====
+let last = performance.now();
+function loop(now) {
+  let dt = now - last;
+  last = now;
+  if (dt > 100) dt = 100; // avoid big jumps after switching tabs
+  // On phone-sized screens the game is hidden, so pause it
+  if (!PHONE_QUERY.matches) {
+    update(dt);
+    draw();
+  }
+  requestAnimationFrame(loop);
+}
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
