@@ -1,4 +1,5 @@
 # Shooting with Ker — Build Plan
+**Live link:** https://pest-patrol-mocha.vercel.app/
 
 ## Project rules
 - One single file: `index.html` (HTML, CSS and JavaScript inside)
