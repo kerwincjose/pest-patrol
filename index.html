@@ -3,8 +3,8 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Shooting with Kerwin pogi!</title>
-  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🎯</text></svg>">
+<title>Shooting with Ker</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🎯</text></svg>">
 <style>
   html, body {
     margin: 0;
@@ -34,24 +34,99 @@
   #phone h1 { color: #FFD54F; margin: 12px 0 8px; font-size: 28px; }
   #phone p { margin: 6px 0; font-size: 18px; line-height: 1.4; }
   #phone .credits { margin-top: 28px; font-size: 13px; opacity: 0.7; }
+  /* Leaderboard panel (shown on the result screen) */
+  #lb {
+    position: fixed;
+    right: 20px;
+    top: 94px;
+    width: 280px;
+    max-height: calc(100vh - 140px);
+    overflow-y: auto;
+    box-sizing: border-box;
+    padding: 16px;
+    border-radius: 18px;
+    border: 2px solid rgba(255,255,255,0.25);
+    background: rgba(20, 22, 50, 0.9);
+    color: #ffffff;
+    font-family: "Segoe UI", Arial, sans-serif;
+  }
+  #lb[hidden] { display: none; }
+  #lb h2 { margin: 0 0 10px; font-size: 20px; color: #FFD54F; text-align: center; }
+  #lb .row { display: flex; gap: 8px; }
+  #lb input {
+    flex: 1;
+    min-width: 0;
+    padding: 8px 10px;
+    border-radius: 8px;
+    border: none;
+    font-size: 15px;
+  }
+  #lb button {
+    padding: 8px 14px;
+    border-radius: 8px;
+    border: none;
+    background: #e53950;
+    color: #ffffff;
+    font-size: 15px;
+    font-weight: bold;
+    cursor: pointer;
+  }
+  #lb button:disabled { background: #777777; cursor: default; }
+  #lbMsg { min-height: 20px; margin: 8px 0; font-size: 14px; color: #80DEEA; }
+  #lbList { margin: 0; padding-left: 28px; font-size: 15px; }
+  #lbList li { padding: 3px 0; }
+  #lbList .pts { float: right; color: #FFD54F; font-weight: bold; }
+  #lbList .empty { list-style: none; margin-left: -28px; opacity: 0.75; }
   /* Phone-sized or touch-only screens: hide the game, show the message */
   @media (max-width: 700px), (hover: none) and (pointer: coarse) {
     canvas { display: none; }
+    #lb { display: none; }
     #phone { display: flex; }
   }
 </style>
 </head>
 <body>
 <canvas id="game"></canvas>
+<div id="lb" hidden>
+  <h2>🏆 Top 10</h2>
+  <div class="row">
+    <input id="lbName" type="text" maxlength="20" placeholder="Enter your name" autocomplete="off">
+    <button id="lbSave" type="button">Save</button>
+  </div>
+  <p id="lbMsg"></p>
+  <ol id="lbList"></ol>
+</div>
 <div id="phone">
   <div class="icon">🖱️</div>
-  <h1>Shooting with Ker! pogi</h1>
+  <h1>Shooting with Ker</h1>
   <p>Best played on a computer!</p>
   <p>Open this game on a desktop or laptop to play with a mouse.</p>
   <p class="credits">Made by Kerwin Jose, with help from AI</p>
 </div>
 
+<!-- Supabase library from the jsDelivr CDN. If it fails to load, the game still works. -->
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+
 <script>
+// ===== Online leaderboard connection (Supabase) =====
+const SUPABASE_URL = 'https://lkkmiplkiljyprwsrrss.supabase.co'; // e.g. https://abcdefgh.supabase.co
+const SUPABASE_KEY = 'sb_publishable_8XPGzJAu1v9WyjuSfMLOww_8aksKjLV'; // publishable key: safe to be public
+var db = null; // the Supabase client; stays null if anything goes wrong
+try {
+  if (window.supabase && typeof window.supabase.createClient === 'function') {
+    if (SUPABASE_URL.indexOf('https://') === 0) {
+      db = window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
+    } else {
+      console.error('Leaderboard off: SUPABASE_URL is not set yet.');
+    }
+  } else {
+    console.error('Leaderboard off: the Supabase library did not load (offline or blocked).');
+  }
+} catch (err) {
+  console.error('Leaderboard off: could not create the Supabase client.', err);
+  db = null;
+}
+
 // ===== Setup =====
 const canvas = document.getElementById('game');
 const ctx = canvas.getContext('2d');
@@ -108,6 +183,8 @@ let score = 0, hits = 0, misses = 0;
 let timeLeft = ROUND_TIME;
 let bestScore = 0;         // kept only while this tab is open
 let newBest = false;
+let finalScore = 0;        // the score of the round that just ended (for saving)
+let roundId = 0;           // changes every round, so old save replies are ignored
 const mouse = { x: 0, y: 0, inside: false };
 
 // Fixed background stars (positions are 0..1 so they fit any window size)
@@ -140,6 +217,8 @@ function startRound() {
   timeLeft = ROUND_TIME;
   newBest = false;
   state = 'playing';
+  roundId++;
+  hideLeaderboard();
 }
 
 function endRound() {
@@ -152,6 +231,140 @@ function endRound() {
     newBest = score > 0;
   }
   playEnd();
+  finalScore = score;
+  showLeaderboard();
+}
+
+// ===== Leaderboard (name box, Save button, top 10) =====
+const LB_W = 280;          // width of the leaderboard panel, in pixels
+const lbPanel = document.getElementById('lb');
+const lbName = document.getElementById('lbName');
+const lbSave = document.getElementById('lbSave');
+const lbMsg = document.getElementById('lbMsg');
+const lbList = document.getElementById('lbList');
+let lbSaved = false;
+
+function hideLeaderboard() {
+  lbPanel.hidden = true;
+}
+
+function showLeaderboard() {
+  lbSaved = false;
+  lbName.disabled = false;
+  lbSave.disabled = false;
+  lbSave.textContent = 'Save';
+  lbMsg.textContent = 'Your score: ' + finalScore;
+  lbPanel.hidden = false;
+  loadTop10();
+}
+
+// Stop waiting after 8 seconds so nothing hangs forever
+function withTimeout(ms) {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), ms);
+  return { signal: ctrl.signal, done: () => clearTimeout(timer) };
+}
+
+async function saveScore() {
+  if (lbSaved || lbSave.disabled) return;
+  const name = lbName.value.trim();
+  if (name.length === 0) {
+    lbMsg.textContent = 'Please enter your name first.';
+    lbName.focus();
+    return;
+  }
+  const myRound = roundId;
+  const scoreToSave = finalScore;
+  if (!db) {
+    console.error('Save skipped: leaderboard is not connected.');
+    lbMsg.textContent = "Couldn't save right now. Your score: " + scoreToSave + '.';
+    return;
+  }
+  lbSave.disabled = true;
+  lbSave.textContent = 'Saving...';
+  const t = withTimeout(8000);
+  try {
+    const { error } = await db
+      .from('high_scores')
+      .insert({ player_name: name, score: scoreToSave })
+      .abortSignal(t.signal);
+    if (error) throw error;
+    if (myRound !== roundId) return; // player already started a new round
+    lbSaved = true;
+    lbName.disabled = true;
+    lbSave.textContent = 'Saved!';
+    lbMsg.textContent = 'Saved! Your score: ' + scoreToSave + '.';
+    loadTop10();
+  } catch (err) {
+    console.error('Could not save score:', err);
+    if (myRound !== roundId) return;
+    lbSave.disabled = false; // let them try again
+    lbSave.textContent = 'Save';
+    lbMsg.textContent = "Couldn't save right now. Your score: " + scoreToSave + '.';
+  } finally {
+    t.done();
+  }
+}
+
+function showListMessage(msg) {
+  lbList.replaceChildren();
+  const li = document.createElement('li');
+  li.className = 'empty';
+  li.textContent = msg;
+  lbList.appendChild(li);
+}
+
+async function loadTop10() {
+  if (!db) {
+    showListMessage('Leaderboard unavailable right now.');
+    return;
+  }
+  showListMessage('Loading...');
+  const myRound = roundId;
+  const t = withTimeout(8000);
+  try {
+    const { data, error } = await db
+      .from('high_scores')
+      .select('player_name, score')
+      .order('score', { ascending: false })
+      .order('created_at', { ascending: true })
+      .limit(10)
+      .abortSignal(t.signal);
+    if (error) throw error;
+    if (myRound !== roundId) return;
+    if (!data || data.length === 0) {
+      showListMessage('No scores yet. Be the first!');
+      return;
+    }
+    lbList.replaceChildren();
+    for (const row of data) {
+      const li = document.createElement('li');
+      const nameSpan = document.createElement('span');
+      nameSpan.textContent = row.player_name;   // textContent: names show as plain text
+      const ptsSpan = document.createElement('span');
+      ptsSpan.className = 'pts';
+      ptsSpan.textContent = row.score;
+      li.appendChild(nameSpan);
+      li.appendChild(ptsSpan);
+      lbList.appendChild(li);
+    }
+  } catch (err) {
+    console.error('Could not load leaderboard:', err);
+    if (myRound !== roundId) return;
+    showListMessage('Leaderboard unavailable right now.');
+  } finally {
+    t.done();
+  }
+}
+
+lbSave.addEventListener('click', saveScore);
+lbName.addEventListener('keydown', e => {
+  if (e.key === 'Enter') saveScore();
+});
+
+// Where the result panel is centered, so it doesn't sit under the leaderboard
+function resultCX() {
+  return W >= 1100 ? W / 2 : (W - LB_W - 30) / 2;
 }
 
 // ===== Spawning faces =====
@@ -277,7 +490,7 @@ function addFloater(x, y, text, color, big) {
 // ===== "Play again" button (position depends on window size) =====
 function buttonRect() {
   const bw = 200, bh = 54;
-  return { x: W / 2 - bw / 2, y: H / 2 + 105, w: bw, h: bh };
+  return { x: resultCX() - bw / 2, y: H / 2 + 105, w: bw, h: bh };
 }
 function inRect(px, py, r) {
   return px >= r.x && px <= r.x + r.w && py >= r.y && py <= r.y + r.h;
@@ -566,9 +779,10 @@ function drawFooter() {
   ctx.globalAlpha = 1;
 }
 
-function drawPanel(h) {
-  const pw = Math.min(420, W - 40);
-  const px = W / 2 - pw / 2, py = H / 2 - h / 2;
+function drawPanel(h, cx) {
+  if (cx === undefined) cx = W / 2;
+  const pw = Math.min(420, W - 40, cx * 2 - 20);
+  const px = cx - pw / 2, py = H / 2 - h / 2;
   ctx.fillStyle = 'rgba(20, 22, 50, 0.85)';
   roundRect(px, py, pw, h, 18);
   ctx.fill();
@@ -590,16 +804,17 @@ function drawStartScreen() {
 }
 
 function drawResultScreen() {
-  drawPanel(380);
+  const cx = resultCX();
+  drawPanel(380, cx);
   const shots = hits + misses;
   const accuracy = shots > 0 ? Math.round((hits / shots) * 100) : 0;
   const top = H / 2 - 190;
-  text("Time's up!", W / 2, top + 45, 36, '#FFD54F');
-  text('Score: ' + score, W / 2, top + 100, 30, '#ffffff');
-  if (newBest) text('★ New best! ★', W / 2, top + 135, 18, '#FFD54F');
-  text('Hits: ' + hits + '    Misses: ' + misses, W / 2, top + 170, 18, '#ffffff', 'center', 'normal');
-  text('Accuracy: ' + accuracy + '%', W / 2, top + 200, 18, '#ffffff', 'center', 'normal');
-  text('Best this session: ' + bestScore, W / 2, top + 230, 18, '#80DEEA', 'center', 'normal');
+  text("Time's up!", cx, top + 45, 36, '#FFD54F');
+  text('Score: ' + score, cx, top + 100, 30, '#ffffff');
+  if (newBest) text('★ New best! ★', cx, top + 135, 18, '#FFD54F');
+  text('Hits: ' + hits + '    Misses: ' + misses, cx, top + 170, 18, '#ffffff', 'center', 'normal');
+  text('Accuracy: ' + accuracy + '%', cx, top + 200, 18, '#ffffff', 'center', 'normal');
+  text('Best this session: ' + bestScore, cx, top + 230, 18, '#80DEEA', 'center', 'normal');
 
   // Play again button
   const b = buttonRect();
@@ -607,7 +822,7 @@ function drawResultScreen() {
   ctx.fillStyle = hover ? '#ff6b7d' : '#e53950';
   roundRect(b.x, b.y, b.w, b.h, 12);
   ctx.fill();
-  text('Play again', W / 2, b.y + b.h / 2, 22, '#ffffff');
+  text('Play again', cx, b.y + b.h / 2, 22, '#ffffff');
 }
 
 function drawCrosshair() {
